@@ -1,4 +1,4 @@
-FROM python:3.13-slim
+FROM python:3.14-slim
 
 # DENO_DIR apunta a /tmp porque el contenedor corre como UID 1000 y Deno
 # necesita un directorio de caché escribible.
