@@ -56,13 +56,13 @@ services:
     depends_on:
       - vhs
 
+  # containrrr/watchtower está archivado; nickfedor/watchtower es el fork
+  # mantenido y respeta las mismas etiquetas com.centurylinklabs.watchtower.*.
   watchtower:
-    image: containrrr/watchtower:latest
+    image: nickfedor/watchtower:1.25.1
     container_name: vhs-watchtower
     command: >-
       --cleanup --interval 300 --scope vhs --label-enable
-    environment:
-      DOCKER_API_VERSION: "1.44"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     logging:
