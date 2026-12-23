@@ -1,6 +1,6 @@
 # VHS · Video Harvester Service
 
-**Versión**: 0.5.18
+**Versión**: 0.5.19
 
 Servicio FastAPI que descarga, convierte y transcribe vídeos o audios mediante `yt-dlp` y perfiles rápidos de `ffmpeg`. Este directorio está listo para vivir como repositorio independiente y generar su propia imagen de Docker.
 
@@ -77,7 +77,7 @@ docker compose up -d
 
 El servicio quedará disponible en `http://localhost:8601` y mantendrá los datos en
 los directorios locales `./config` (por ejemplo, para `YTDLP_COOKIES_FILE` en `/config`) y
-`./data` (caché y logs en `/app/data`). Un contenedor `watchtower` se encarga de
+`./data` (caché y logs en `/app/data`). Un contenedor `watchtower` (fork mantenido `nickfedor/watchtower`) se encarga de
 actualizar solo el servicio `vhs` cuando aparezcan nuevas imágenes.
 Para GPU, usa el servicio `vhs-gpu` del compose (`--gpus all`) que expone `http://localhost:8602` y habilita NVENC.
 

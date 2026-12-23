@@ -7,6 +7,10 @@ python-multipart==0.0.34
 openai==3.55.1
 python-dotenv==1.2.4
 python-telegram-bot==22.8
+# vhs/images.py y vhs/upscale.py importan httpx directamente. openai 3.x ya no
+# lo arrastra (usa httpx2), así que se declara explícito. Tope <0.29 por
+# python-telegram-bot 22.8.
+httpx==0.28.1
 
 # Sin fijar a propósito: YouTube rompe la extracción con frecuencia y la imagen
 # se reconstruye por cron (ver .github/workflows/docker-image.yml) para recoger
