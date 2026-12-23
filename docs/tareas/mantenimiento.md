@@ -4,7 +4,7 @@ objetivo: Dependencias, imágenes Docker y despliegue al día sin romper el serv
 prioridad: P1
 estado: activa
 creada: 2026-12-23
-siguiente: 4
+siguiente: 5
 ---
 
 - [ ] #1 ¿Fusiono la puesta al día de dependencias, Python 3.14 y el nuevo watchtower?
@@ -26,4 +26,9 @@ siguiente: 4
   - nota: Tras fusionar: docker compose up -d watchtower en /docker/VHS (el despliegue actual sigue con containrrr/watchtower:latest).
   - espera: #1
   - ref: PR #15
+  - actualizada: 2026-12-23
+- [ ] #4 ¿Hay algo más que un agente no deba tocar sin preguntarte?
+  - tipo: pregunta
+  - porque: La lista de AGENTS.md la deduje del despliegue (.env, config, data, contenedores y main); sólo tú sabes si falta algo
+  - ref: AGENTS.md#El proyecto
   - actualizada: 2026-12-23
