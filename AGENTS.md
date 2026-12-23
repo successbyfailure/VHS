@@ -36,9 +36,34 @@ Estas indicaciones aplican a todo el repositorio.
 
 ## El proyecto
 
-- Cómo se arranca: _(pendiente)_
-- Cómo se prueba: _(pendiente)_
-- Qué no se toca sin preguntar: _(pendiente)_
+VHS (Video Harvester Service) es un servicio FastAPI con portal web que
+descarga vídeo y audio con `yt-dlp`, los convierte con `ffmpeg` (NVENC en la
+imagen GPU), los transcribe, diariza y traduce, y mejora la resolución de
+vídeos y fotos. Los modelos no corren aquí: los sirve oCabra (ADR-0001).
+
+- Dónde está cada cosa:
+  - `vhs/main.py`: la app (rutas, formatos, descarga, transcripción y
+    traducción); `vhs/jobs.py`: trabajos persistentes y colas;
+    `vhs/upscale.py` y `vhs/images.py`: escalado de vídeo y de fotos.
+  - `templates/` y `assets/`: el portal; `scripts/telegram_bot.py`: bot
+    opcional.
+  - `API.md`: la API; `DOCS.md`: configuración, rendimiento medido y por qué
+    de cada ajuste; `example.env`: todas las variables.
+- Cómo se arranca: en local, `pip install -r requirements.txt` en un venv y
+  `uvicorn vhs.main:app --reload --host 0.0.0.0 --port 8601` (necesita
+  `ffmpeg`, `deno` o `node` 20+ y un `.env` a partir de `example.env`). En
+  producción corre en esta máquina con `docker compose` desde `/docker/VHS`
+  (contenedores `vhs`, imagen GPU, y `vhs-watchtower`).
+- Cómo se construye: `Dockerfile` y `Dockerfile.gpu`. El CI de GitHub publica
+  las dos imágenes en GHCR al fusionar en `main`, y watchtower las despliega
+  solo: fusionar en `main` es desplegar.
+- Cómo se prueba: `python -m pytest -q` en el venv (129 tests, segundos, sin
+  red ni GPU). El Python del sistema no trae las dependencias.
+- Qué no se toca sin preguntar:
+  - `.env`, `config/` y `data/` de `/docker/VHS`: son los del servicio en
+    producción (claves, cookies, caché y trabajos de usuarios).
+  - Los contenedores en marcha (`vhs`, `vhs-watchtower`) y el push o merge a
+    `main`, porque publica y despliega.
 
 ## Cómo trabajar
 
