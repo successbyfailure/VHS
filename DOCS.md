@@ -574,9 +574,9 @@ que 1080 estirado.
 ```bash
 UPSCALE_ENDPOINT=            # vacío => se deriva de TRANSCRIPTION_ENDPOINT
 UPSCALE_API_KEY=             # vacío => se reutiliza TRANSCRIPTION_API_KEY
-# id - etiqueta - fps medidos. El fps alimenta el aviso de tiempo de la UI.
-# id - etiqueta - fps medidos - lado corto máximo (0 = sin límite)
-UPSCALE_MODELS=real-esrgan-compact-x4 - Rápido - 63 - 0, flashvsr-v1-1 - Máxima calidad - 2.1 - 1080
+# id - etiqueta - fps medidos - lado corto máximo (0 = sin límite).
+# El fps alimenta el aviso de tiempo de la UI.
+UPSCALE_MODELS=real-esrgan-compact-x4 - Rápido (Real-ESRGAN Compact) - 53 - 0, ultrasharp-v2-lite - Equilibrado (UltraSharpV2 Lite) - 12 - 0, flashvsr-v1-1 - Máxima calidad (FlashVSR) - 2.1 - 1080
 UPSCALE_SEGMENT_SECONDS=60
 ```
 
