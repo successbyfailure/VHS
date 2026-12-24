@@ -24,6 +24,11 @@ vigentes. Léelo al empezar una tarea; abre una entrada sólo si te hace falta.
 - despliegue#1 [referencia] VHS en producción corre en esta máquina desde /docker/VHS
 - despliegue#2 [aprendizaje] Watchtower despliega lo que hay en GHCR, no lo que construyes en local
 
+## Escalado (`escalado`)
+
+- escalado#1 [problema] FlashVSR descarta fotogramas y redondea los fps
+- escalado#2 [aprendizaje] Probar FlashVSR echa de la GPU a los modelos fijados
+
 ## oCabra (`ocabra`)
 
 - ocabra#1 [aprendizaje] Los modelos no corren en VHS: los sirve oCabra

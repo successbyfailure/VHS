@@ -153,3 +153,99 @@ if __name__ == "__main__":
         if nombre.startswith("test_"):
             funcion()
             print(f"OK · {nombre}")
+
+
+# --- Junturas entre trozos con modelos que arrastran estado (FlashVSR) ---
+
+
+def _ffmpeg_o_salta():
+    import shutil
+
+    import pytest
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("hace falta ffmpeg")
+
+
+def _luminancias(ruta):
+    """Luz media de cada fotograma: identifica cuál es cada uno."""
+    import subprocess
+
+    crudo = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(ruta), "-vf", "scale=1:1:flags=area",
+         "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    return list(crudo)
+
+
+def _worker_como_flashvsr(segment, *, model, timeout):
+    """Imita lo medido en el worker real: devuelve 8k-3 fotogramas de los que
+    recibe (descarta los del final) y redondea los fps a un entero."""
+    import subprocess
+
+    total = len(_luminancias(segment))
+    salen = (total + 3) // 8 * 8 - 3
+    assert salen >= 21, f"FlashVSR no admite clips tan cortos ({total})"
+    fps = round(upscale.probe(segment)["fps"])
+    destino = segment.with_name(f"worker_{segment.name}")
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-r", str(fps), "-i", str(segment),
+         "-frames:v", str(salen), "-c:v", "libx264", "-crf", "4", str(destino)],
+        check=True,
+    )
+    return destino.read_bytes()
+
+
+def _escala_rampa(tmp_path, monkeypatch, fotogramas, modelo="flashvsr-v1-1"):
+    import subprocess
+
+    _ffmpeg_o_salta()
+    origen = tmp_path / "origen.mp4"
+    # Cada fotograma es un poco más claro que el anterior.
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+         "-i", "color=black:s=128x128:r=30000/1001",
+         "-vf", "format=yuv420p,geq=lum='20+N/2':cb=128:cr=128",
+         "-frames:v", str(fotogramas), "-c:v", "libx264", "-crf", "1", str(origen)],
+        check=True,
+    )
+    monkeypatch.setenv("UPSCALE_SEGMENT_SECONDS", "5")
+    monkeypatch.setattr(upscale, "upscale_segment", _worker_como_flashvsr)
+    salida, meta = upscale.upscale_file(
+        origen, model=modelo, target_height=1080, ffmpeg="ffmpeg", nvenc=False,
+    )
+    try:
+        return _luminancias(origen), _luminancias(salida), upscale.probe(salida), meta
+    finally:
+        upscale.cleanup_workdir(salida.parent)
+
+
+def test_flashvsr_no_pierde_fotogramas_ni_cambia_los_fps(tmp_path, monkeypatch):
+    entra, sale, info, meta = _escala_rampa(tmp_path, monkeypatch, 340)
+    assert meta["segments"] == 3
+    assert len(sale) == len(entra) == 340
+    # Y cada uno en su sitio: ni repetidos ni desplazados en las junturas.
+    assert max(abs(a - b) for a, b in zip(entra, sale)) <= 1
+    assert abs(info["fps"] - 30000 / 1001) < 0.001
+
+
+def test_flashvsr_admite_un_clip_muy_corto(tmp_path, monkeypatch):
+    entra, sale, _, _ = _escala_rampa(tmp_path, monkeypatch, 6)
+    assert len(sale) == len(entra) == 6
+
+
+def test_plan_de_trozos_cubre_todo_sin_repetir():
+    trozos = upscale.plan_temporal_chunks(3601, 1800, lead=16)
+    assert [(t.start, t.count) for t in trozos] == [(0, 1800), (1800, 1800), (3600, 1)]
+    # El primero no tiene nada detrás con lo que calentar.
+    assert [t.lead for t in trozos] == [0, 16, 16]
+    for t in trozos:
+        devueltos = (t.send + 3) // 8 * 8 - 3
+        assert devueltos >= t.lead + t.count
+
+
+def test_solo_los_modelos_con_estado_llevan_solape(monkeypatch):
+    monkeypatch.delenv("UPSCALE_TEMPORAL_MODELS", raising=False)
+    assert upscale.is_temporal("flashvsr-v1-1")
+    assert not upscale.is_temporal("real-esrgan-compact-x4")
