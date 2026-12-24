@@ -32,3 +32,6 @@ test_data/
 .vscode/
 # Marcador de herramientas de agentes, no es parte del servicio
 .codex
+
+# Worktrees de los agentes
+.worktrees/

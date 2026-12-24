@@ -578,6 +578,9 @@ UPSCALE_API_KEY=             # vacío => se reutiliza TRANSCRIPTION_API_KEY
 # El fps alimenta el aviso de tiempo de la UI.
 UPSCALE_MODELS=real-esrgan-compact-x4 - Rápido (Real-ESRGAN Compact) - 53 - 0, ultrasharp-v2-lite - Equilibrado (UltraSharpV2 Lite) - 12 - 0, flashvsr-v1-1 - Máxima calidad (FlashVSR) - 2.1 - 1080
 UPSCALE_SEGMENT_SECONDS=60
+# Modelos con estado entre fotogramas, y fotogramas de calentamiento
+UPSCALE_TEMPORAL_MODELS=flashvsr-v1-1
+UPSCALE_SEGMENT_OVERLAP=16
 ```
 
 El `fps` **debe reflejar tu hardware**: el aviso de la interfaz se calcula a
@@ -604,6 +607,26 @@ material largo.
 
 Medido de punta a punta a través de VHS: 150 s de vídeo tardaron 85 s (0,57x
 el tiempo real) con el nivel rápido.
+
+### Junturas entre segmentos con FlashVSR
+
+Los niveles rápido y equilibrado trabajan fotograma a fotograma y se trocean sin
+más. FlashVSR arrastra estado y, medido en un clip de 10 s con los fotogramas
+numerados, cortarlo igual tenía tres defectos:
+
+- **Perdía fotogramas**: solo procesa 8n+1 y tira el resto, hasta 7 por
+  segmento (3 en uno de 60 s a 30 fps). Se veía como un tirón.
+- **Cambiaba los fps**: los redondea a un entero, así que 29,97 salía a 30 y el
+  audio se desplazaba 0,6 s cada 10 minutos.
+- **Arrancaba en frío**: rejilla tenue en zonas lisas al empezar cada segmento.
+
+Desde 0.5.20 cada segmento lleva `UPSCALE_SEGMENT_OVERLAP` fotogramas del
+anterior y 8 de más al final, y al volver se recorta el tramo exacto y se le
+devuelven sus fps. En segmentos de 60 s cuesta un 1,3% más de GPU.
+
+Queda una diferencia leve de textura en la juntura, porque el modelo no inventa
+el mismo detalle dos veces. Más calentamiento (32) no la reducía, y fundir los
+dos segmentos era peor: emborronaba el cruce.
 
 ### Topes de resolución por modelo
 

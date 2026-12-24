@@ -4,11 +4,10 @@ VHS no carga el modelo: trocea, llama a oCabra por segmento y reensambla. El
 reparto es a propósito — oCabra ya gestiona VRAM, políticas de carga y
 expulsión, y aquí ya están afinados ffmpeg y NVENC.
 
-Sobre el solape entre segmentos: el nivel rápido (Real-ESRGAN Compact) trabaja
-fotograma a fotograma, sin estado temporal, así que **no puede haber costuras**
-en las junturas y el solape sobra. Los modelos de difusión sí mantienen estado
-y lo necesitarán; queda como pendiente explícito en UPSCALE_SEGMENT_OVERLAP,
-que hoy solo alarga los segmentos sin descartar el calentamiento.
+Sobre el solape entre segmentos: los modelos que trabajan fotograma a fotograma
+(Real-ESRGAN, UltraSharp) no guardan estado, así que no puede haber costuras y
+el solape sobra. FlashVSR sí lo guarda y además descarta fotogramas del final
+de cada segmento, así que va por otro camino: ver ``temporal_pieces``.
 """
 
 from __future__ import annotations
@@ -20,13 +19,19 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 import httpx
 
 
 # Escala nativa de los modelos de escalado (4x en Compact y FlashVSR).
 NATIVE_SCALE = 4
+
+# FlashVSR solo procesa 8n+1 fotogramas y descarta el resto por el final: hasta
+# 7 por segmento. Se le mandan 8 de más para que lo que tire no haga falta.
+TEMPORAL_TAIL = 8
+# Por debajo de esto su primer bloque no se llena y no devuelve nada.
+TEMPORAL_MIN_FRAMES = 25
 
 
 def short_side_filter(short: int) -> str:
@@ -88,6 +93,21 @@ def api_key() -> str:
 
 def segment_seconds() -> int:
     return max(5, int(_env("UPSCALE_SEGMENT_SECONDS", "60")))
+
+
+def is_temporal(model: str) -> bool:
+    """¿El modelo arrastra estado entre fotogramas (y necesita solape)?"""
+    names = {
+        name.strip()
+        for name in _env("UPSCALE_TEMPORAL_MODELS", "flashvsr-v1-1").split(",")
+        if name.strip()
+    }
+    return model in names or model.rsplit("/", 1)[-1] in names
+
+
+def segment_overlap() -> int:
+    """Fotogramas del segmento anterior con los que se calienta el modelo."""
+    return max(0, int(_env("UPSCALE_SEGMENT_OVERLAP", "16")))
 
 
 def parse_models(raw: str = "") -> List[Dict[str, Any]]:
@@ -208,7 +228,7 @@ def probe(path: Path) -> Dict[str, Any]:
             _env("FFPROBE_BINARY", "ffprobe"), "-v", "error",
             "-show_entries", "format=duration",
             "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,r_frame_rate,nb_frames",
+            "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,nb_frames",
             "-of", "json", str(path),
         ],
         capture_output=True, text=True,
@@ -224,11 +244,17 @@ def probe(path: Path) -> Dict[str, Any]:
         fps = float(num) / float(den or 1)
     except (TypeError, ValueError, ZeroDivisionError):
         fps = 30.0
+    # La media, como fracción exacta: en vídeo de fps variable (móviles)
+    # r_frame_rate puede ser un múltiplo disparatado.
+    avg_rate = str(stream.get("avg_frame_rate") or "")
+    if not avg_rate or avg_rate.startswith("0/") or avg_rate.endswith("/0"):
+        avg_rate = fps_raw
     duration = float((data.get("format") or {}).get("duration") or 0)
     return {
         "width": int(stream.get("width") or 0),
         "height": int(stream.get("height") or 0),
         "fps": fps or 30.0,
+        "avg_rate": avg_rate,
         "duration": duration,
         "frames": int(stream.get("nb_frames") or 0) or int(duration * (fps or 30.0)),
     }
@@ -291,6 +317,107 @@ def split_video_only(
     if not segments:
         raise UpscaleError("El troceado no produjo ningún segmento")
     return segments
+
+
+class TemporalChunk(NamedTuple):
+    """Tramo ``[start, start + count)`` del vídeo y lo que se manda por él."""
+
+    start: int
+    count: int
+    lead: int
+    send: int
+
+
+def plan_temporal_chunks(total: int, per_chunk: int, *, lead: int) -> List[TemporalChunk]:
+    """Reparte ``total`` fotogramas en tramos contiguos con margen a los lados."""
+    chunks = []
+    for start in range(0, total, per_chunk):
+        count = min(per_chunk, total - start)
+        before = min(lead, start)
+        send = max(before + count + TEMPORAL_TAIL, TEMPORAL_MIN_FRAMES)
+        chunks.append(TemporalChunk(start, count, before, send))
+    return chunks
+
+
+def temporal_pieces(
+    source: Path, work: Path, ffmpeg: str, *, pre_short_side: Optional[int] = None
+) -> Tuple[int, Iterator[Tuple[Path, Callable[[Path, Path], None]]]]:
+    """Trocea para un modelo con estado. Devuelve (nº de trozos, iterador).
+
+    Medido con FlashVSR, trocear sin más tenía tres defectos: perdía hasta 7
+    fotogramas por juntura (un tirón visible), convertía 29,97 fps en 30 (el
+    audio se iba desplazando) y los primeros fotogramas de cada trozo salían
+    con una rejilla tenue. Por eso cada trozo lleva por delante fotogramas del
+    anterior, por detrás los que el modelo va a tirar, y al volver se recorta
+    exactamente el tramo que tocaba y se le devuelven sus fps.
+
+    El corte es seco a propósito: fundir los dos trozos emborronaba la juntura.
+
+    El iterador da ``(segmento, recorta)``; ``recorta(respuesta, trozo)`` deja
+    en ``trozo`` el tramo definitivo. Se genera de uno en uno.
+    """
+    rate = probe(source)["avg_rate"]
+    master = work / "master.mp4"
+    filters = [f"fps={rate}"]
+    if pre_short_side:
+        filters.append(short_side_filter(pre_short_side))
+    _run(
+        [
+            ffmpeg, "-y", "-v", "error", "-i", str(source),
+            "-an", "-map", "0:v:0", "-vf", ",".join(filters),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "8", str(master),
+        ],
+        what="La preparación del vídeo",
+    )
+    total = probe(master)["frames"]
+    if total <= 0:
+        raise UpscaleError("El archivo no contiene fotogramas")
+    num, _, den = rate.partition("/")
+    fps = float(num) / float(den or 1)
+    chunks = plan_temporal_chunks(
+        total, max(1, round(segment_seconds() * fps)), lead=segment_overlap()
+    )
+
+    def trimmer(chunk: TemporalChunk) -> Callable[[Path, Path], None]:
+        def trim(answer: Path, piece: Path) -> None:
+            _run(
+                [
+                    # -r a la entrada ignora los tiempos del modelo, que
+                    # redondea los fps a un entero.
+                    ffmpeg, "-y", "-v", "error", "-r", rate, "-i", str(answer),
+                    "-vf", f"trim=start_frame={chunk.lead},setpts=PTS-STARTPTS",
+                    "-frames:v", str(chunk.count), "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", str(piece),
+                ],
+                what="El recorte del solape",
+            )
+            got = probe(piece)["frames"]
+            if got != chunk.count:
+                raise UpscaleError(
+                    f"El modelo devolvió {got} fotogramas útiles de {chunk.count}"
+                )
+        return trim
+
+    def generate() -> Iterator[Tuple[Path, Callable[[Path, Path], None]]]:
+        for index, chunk in enumerate(chunks):
+            segment = work / f"seg_{index:05d}.mp4"
+            first = chunk.start - chunk.lead
+            # Medio fotograma antes: buscar justo en su tiempo puede caer en
+            # el siguiente por redondeo.
+            seek = ["-ss", f"{(first - 0.5) / fps:.6f}"] if first else []
+            _run(
+                [
+                    ffmpeg, "-y", "-v", "error", *seek, "-i", str(master),
+                    # Tras el final del vídeo se repite el último fotograma.
+                    "-vf", f"setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop={chunk.send}",
+                    "-frames:v", str(chunk.send),
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", str(segment),
+                ],
+                what="El troceado del vídeo",
+            )
+            yield segment, trimmer(chunk)
+
+    return len(chunks), generate()
 
 
 def upscale_segment(segment: Path, *, model: str, timeout: float) -> bytes:
@@ -391,21 +518,33 @@ def upscale_file(
     work = Path(tempfile.mkdtemp(prefix="vhs_upscale_"))
     output = work / "upscaled.mp4"
     try:
-        segments = split_video_only(
-            source, work, ffmpeg, pre_short_side=pre_short_side
-        )
+        if is_temporal(model):
+            total, segments = temporal_pieces(
+                source, work, ffmpeg, pre_short_side=pre_short_side
+            )
+        else:
+            plain = split_video_only(
+                source, work, ffmpeg, pre_short_side=pre_short_side
+            )
+            total, segments = len(plain), ((segment, None) for segment in plain)
         if on_progress:
-            on_progress(0, len(segments))
+            on_progress(0, total)
         pieces: List[Path] = []
-        for index, segment in enumerate(segments):
+        for index, (segment, trim) in enumerate(segments):
             if should_cancel and should_cancel():
                 raise UpscaleCancelled("Trabajo cancelado")
             body = upscale_segment(segment, model=model, timeout=segment_timeout)
             piece = work / f"up_{index:05d}.mp4"
-            piece.write_bytes(body)
+            if trim:
+                answer = work / f"raw_{index:05d}.mp4"
+                answer.write_bytes(body)
+                trim(answer, piece)
+                answer.unlink()
+            else:
+                piece.write_bytes(body)
             pieces.append(piece)
             if on_progress:
-                on_progress(index + 1, len(segments))
+                on_progress(index + 1, total)
         concat_and_remux(
             pieces, source, output, ffmpeg,
             nvenc=nvenc, target_short_side=target_height,
